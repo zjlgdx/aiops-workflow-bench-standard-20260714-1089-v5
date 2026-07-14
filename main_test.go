@@ -97,6 +97,138 @@ func TestInvalidCommandPreservesUsageExitStatus(t *testing.T) {
 	}
 }
 
+func TestDoneCompletesTodoIdempotentlyAndStatusFiltersPreserveIDOrder(t *testing.T) {
+	binary := buildTodo(t)
+	database := filepath.Join(t.TempDir(), "todos.json")
+
+	for _, title := range []string{"Buy milk", "Walk dog", "Write tests"} {
+		if _, stderr, err := runTodo(binary, database, "add", title); err != nil {
+			t.Fatalf("add %q failed: %v\nstderr: %s", title, err, stderr)
+		}
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		stdout, stderr, err := runTodo(binary, database, "done", "2")
+		if err != nil {
+			t.Fatalf("done attempt %d failed: %v\nstderr: %s", attempt, err, stderr)
+		}
+		if stdout != "completed 2\n" {
+			t.Fatalf("done attempt %d stdout = %q, want %q", attempt, stdout, "completed 2\n")
+		}
+	}
+
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "all",
+			args: []string{"list"},
+			want: "1\tactive\tBuy milk\n2\tdone\tWalk dog\n3\tactive\tWrite tests\n",
+		},
+		{
+			name: "active",
+			args: []string{"list", "--status", "active"},
+			want: "1\tactive\tBuy milk\n3\tactive\tWrite tests\n",
+		},
+		{
+			name: "done",
+			args: []string{"list", "--status", "done"},
+			want: "2\tdone\tWalk dog\n",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stdout, stderr, err := runTodo(binary, database, test.args...)
+			if err != nil {
+				t.Fatalf("%v failed: %v\nstderr: %s", test.args, err, stderr)
+			}
+			if stdout != test.want {
+				t.Fatalf("%v stdout = %q, want %q", test.args, stdout, test.want)
+			}
+		})
+	}
+}
+
+func TestDoneRejectsMissingMalformedAndUnknownIDsWithoutModifyingDatabase(t *testing.T) {
+	binary := buildTodo(t)
+	database := filepath.Join(t.TempDir(), "todos.json")
+
+	if _, stderr, err := runTodo(binary, database, "add", "existing"); err != nil {
+		t.Fatalf("seed add failed: %v\nstderr: %s", err, stderr)
+	}
+
+	tests := []struct {
+		name       string
+		args       []string
+		wantStderr string
+	}{
+		{name: "missing argument", args: []string{"done"}, wantStderr: "usage: todo <add|list|done>\n"},
+		{name: "malformed", args: []string{"done", "not-an-id"}, wantStderr: "invalid todo ID \"not-an-id\"\n"},
+		{name: "unknown", args: []string{"done", "99"}, wantStderr: "todo 99 not found\n"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			before, err := os.ReadFile(database)
+			if err != nil {
+				t.Fatalf("read database before done: %v", err)
+			}
+
+			stdout, stderr, err := runTodo(binary, database, test.args...)
+			if err == nil {
+				t.Fatalf("%v succeeded, want non-zero exit", test.args)
+			}
+			if stdout != "" {
+				t.Fatalf("%v stdout = %q, want empty", test.args, stdout)
+			}
+			if stderr != test.wantStderr {
+				t.Fatalf("%v stderr = %q, want %q", test.args, stderr, test.wantStderr)
+			}
+
+			after, err := os.ReadFile(database)
+			if err != nil {
+				t.Fatalf("read database after done: %v", err)
+			}
+			if !bytes.Equal(after, before) {
+				t.Fatalf("database changed after %v\nbefore: %s\nafter:  %s", test.args, before, after)
+			}
+		})
+	}
+}
+
+func TestListRejectsUnsupportedStatusWithoutModifyingDatabase(t *testing.T) {
+	binary := buildTodo(t)
+	database := filepath.Join(t.TempDir(), "todos.json")
+
+	if _, stderr, err := runTodo(binary, database, "add", "existing"); err != nil {
+		t.Fatalf("seed add failed: %v\nstderr: %s", err, stderr)
+	}
+	before, err := os.ReadFile(database)
+	if err != nil {
+		t.Fatalf("read database before filtered list: %v", err)
+	}
+
+	stdout, stderr, err := runTodo(binary, database, "list", "--status", "blocked")
+	if err == nil {
+		t.Fatal("unsupported status succeeded, want non-zero exit")
+	}
+	if stdout != "" {
+		t.Fatalf("unsupported status stdout = %q, want empty", stdout)
+	}
+	if stderr != "unsupported status \"blocked\"\n" {
+		t.Fatalf("unsupported status stderr = %q, want %q", stderr, "unsupported status \"blocked\"\n")
+	}
+
+	after, err := os.ReadFile(database)
+	if err != nil {
+		t.Fatalf("read database after filtered list: %v", err)
+	}
+	if !bytes.Equal(after, before) {
+		t.Fatalf("database changed after unsupported status\nbefore: %s\nafter:  %s", before, after)
+	}
+}
+
 func buildTodo(t *testing.T) string {
 	t.Helper()
 

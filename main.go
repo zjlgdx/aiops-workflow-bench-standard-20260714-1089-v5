@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 )
 
-const activeStatus = "active"
+const (
+	activeStatus = "active"
+	doneStatus   = "done"
+)
 
 var (
 	errEmptyTitle = errors.New("title must not be empty")
@@ -48,7 +52,11 @@ func run(args []string) error {
 	case len(args) == 2 && args[0] == "add":
 		return add(path, args[1])
 	case len(args) == 1 && args[0] == "list":
-		return list(path)
+		return list(path, "")
+	case len(args) == 3 && args[0] == "list" && args[1] == "--status":
+		return list(path, args[2])
+	case len(args) == 2 && args[0] == "done":
+		return complete(path, args[1])
 	default:
 		return errUsage
 	}
@@ -75,7 +83,37 @@ func add(path, title string) error {
 	return nil
 }
 
-func list(path string) error {
+func complete(path, value string) error {
+	id, err := strconv.Atoi(value)
+	if err != nil || id < 1 {
+		return fmt.Errorf("invalid todo ID %q", value)
+	}
+
+	state, err := load(path)
+	if err != nil {
+		return err
+	}
+	for i := range state.Todos {
+		if state.Todos[i].ID != id {
+			continue
+		}
+		if state.Todos[i].Status != doneStatus {
+			state.Todos[i].Status = doneStatus
+			if err := save(path, state); err != nil {
+				return err
+			}
+		}
+		fmt.Printf("completed %d\n", id)
+		return nil
+	}
+	return fmt.Errorf("todo %d not found", id)
+}
+
+func list(path, status string) error {
+	if status != "" && status != activeStatus && status != doneStatus {
+		return fmt.Errorf("unsupported status %q", status)
+	}
+
 	state, err := load(path)
 	if err != nil {
 		return err
@@ -84,6 +122,9 @@ func list(path string) error {
 		return state.Todos[i].ID < state.Todos[j].ID
 	})
 	for _, item := range state.Todos {
+		if status != "" && item.Status != status {
+			continue
+		}
 		fmt.Printf("%d\t%s\t%s\n", item.ID, item.Status, item.Title)
 	}
 	return nil
